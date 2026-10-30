@@ -1236,7 +1236,18 @@ packThunk = packThunk' False
 packThunk' :: MonadNixThunk m => Bool -> ThunkPackConfig -> FilePath -> m ThunkPtr
 packThunk' noTrail (ThunkPackConfig force thunkConfig) thunkDir = checkThunkDirectory thunkDir *> readThunk thunkDir >>= \case
   Right ThunkData_Packed{} -> failWith [i|Thunk at ${thunkDir} is is already packed|]
-  _ -> withSpinner'
+  -- Refuse unrecognized directories here instead of falling through
+  -- to the pack body. The body calls `ensureCleanGitRepo thunkDir`,
+  -- which `exec`s `git -C <thunkDir> diff`. On an unrecognized
+  -- directory (no .git/), git upward-discovers the ENCLOSING repo's
+  -- .git/ and runs `diff` against that whole working tree. If the
+  -- parent diff is >64KB it overflows the pipe to our reader and
+  -- both processes hang indefinitely. Refusing early is the correct
+  -- behavior anyway: you cannot "pack" something that is not a
+  -- recognized thunk checkout.
+  Left err -> failWith
+    [i|Cannot pack ${thunkDir}: not a recognized thunk checkout. ${prettyReadThunkError err}|]
+  Right ThunkData_Checkout -> withSpinner'
     ("Packing thunk " <> T.pack thunkDir)
     (finalMsg noTrail $ const $ "Packed thunk " <> T.pack thunkDir) $
     do
